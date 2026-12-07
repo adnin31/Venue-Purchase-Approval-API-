@@ -1,0 +1,118 @@
+### Venue Purchase Approval API — sample requests (VS Code REST Client / JetBrains HTTP client)
+# Run `npm run db:reset` first. Tokens: u1 requester A1, u2 approver A1, u3 viewer A1,
+# u4 approver A2, u5 approver B1 (tenant B).
+@base = http://localhost:3000
+
+### 1) Create draft (requester u1) -> 201, status DRAFT, totalMinor 6000
+# @name create
+POST {{base}}/requests
+Authorization: Bearer token-u1
+Content-Type: application/json
+
+{ "venueId": "A1", "currency": "SGD", "items": [ { "description": "Coffee beans", "quantity": 2, "unitPriceMinor": 3000 } ] }
+
+### 2) Submit (creator) -> 200, status SUBMITTED
+POST {{base}}/requests/{{create.response.body.id}}/submit
+Authorization: Bearer token-u1
+
+### 3) Approve (approver u2) -> 200, status APPROVED, budget A1 10000 -> 4000
+POST {{base}}/requests/{{create.response.body.id}}/decision
+Authorization: Bearer token-u2
+Content-Type: application/json
+
+{ "decision": "APPROVE", "note": "ok" }
+
+### 4) Approve again -> 200 no-op (no new audit, no extra debit)
+POST {{base}}/requests/{{create.response.body.id}}/decision
+Authorization: Bearer token-u2
+Content-Type: application/json
+
+{ "decision": "APPROVE" }
+
+### 5) Reject an approved request -> 409 CONFLICTING_DECISION
+POST {{base}}/requests/{{create.response.body.id}}/decision
+Authorization: Bearer token-u2
+Content-Type: application/json
+
+{ "decision": "REJECT" }
+
+### 6) Get by id with items + audit trail (viewer u3) -> 200
+GET {{base}}/requests/{{create.response.body.id}}
+Authorization: Bearer token-u3
+
+### 7) Same id from tenant B -> 404 NOT_FOUND (non-disclosure)
+GET {{base}}/requests/{{create.response.body.id}}
+Authorization: Bearer token-u5
+
+### 8) Same id from approver of A2 -> 404 NOT_FOUND
+GET {{base}}/requests/{{create.response.body.id}}
+Authorization: Bearer token-u4
+
+### 9) Venue summary as approver -> 200 with remainingBudgetMinor
+GET {{base}}/venues/A1/summary
+Authorization: Bearer token-u2
+
+### 10) Venue summary as requester -> 200, own requests only, no remainingBudgetMinor
+GET {{base}}/venues/A1/summary
+Authorization: Bearer token-u1
+
+### 11) Summary of a venue outside the token -> 404
+GET {{base}}/venues/B1/summary
+Authorization: Bearer token-u2
+
+### 12) Client-supplied totalMinor -> 400 VALIDATION_ERROR
+POST {{base}}/requests
+Authorization: Bearer token-u1
+Content-Type: application/json
+
+{ "venueId": "A1", "totalMinor": 1, "items": [ { "description": "x", "quantity": 1, "unitPriceMinor": 100 } ] }
+
+### 13) Unsupported currency -> 400 UNSUPPORTED_CURRENCY
+POST {{base}}/requests
+Authorization: Bearer token-u1
+Content-Type: application/json
+
+{ "venueId": "A1", "currency": "USD", "items": [ { "description": "x", "quantity": 1, "unitPriceMinor": 100 } ] }
+
+### 14) Decimal quantity / numeric string -> 400 VALIDATION_ERROR
+POST {{base}}/requests
+Authorization: Bearer token-u1
+Content-Type: application/json
+
+{ "venueId": "A1", "items": [ { "description": "x", "quantity": 1.5, "unitPriceMinor": "100" } ] }
+
+### 15) Viewer creating -> 403 FORBIDDEN
+POST {{base}}/requests
+Authorization: Bearer token-u3
+Content-Type: application/json
+
+{ "venueId": "A1", "items": [ { "description": "x", "quantity": 1, "unitPriceMinor": 100 } ] }
+
+### 16) Venue outside scope on create -> 404 NOT_FOUND
+POST {{base}}/requests
+Authorization: Bearer token-u1
+Content-Type: application/json
+
+{ "venueId": "B1", "items": [ { "description": "x", "quantity": 1, "unitPriceMinor": 100 } ] }
+
+### 17) No token -> 401 UNAUTHORIZED
+GET {{base}}/venues/A1/summary
+
+### 18) Over budget: create+submit 7000 then approve -> 409 INSUFFICIENT_BUDGET (after #3 left 4000)
+# @name big
+POST {{base}}/requests
+Authorization: Bearer token-u1
+Content-Type: application/json
+
+{ "venueId": "A1", "items": [ { "description": "Espresso machine", "quantity": 1, "unitPriceMinor": 7000 } ] }
+
+###
+POST {{base}}/requests/{{big.response.body.id}}/submit
+Authorization: Bearer token-u1
+
+###
+POST {{base}}/requests/{{big.response.body.id}}/decision
+Authorization: Bearer token-u2
+Content-Type: application/json
+
+{ "decision": "APPROVE" }
