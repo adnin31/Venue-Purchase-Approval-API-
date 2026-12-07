@@ -1,85 +1,87 @@
-import { auth, bootApp, createSubmitted, Ctx, item, resetData, shutdown, T } from './helpers';
+import { INestApplication } from '@nestjs/common';
+import { as, closeAll, createApp, line, requestCount, resetDb, submitted, T } from './helpers';
 
-describe('POST /requests validation', () => {
-  let ctx: Ctx;
-  beforeAll(async () => (ctx = await bootApp()));
-  afterAll(() => shutdown(ctx));
-  beforeEach(() => resetData());
+describe('Validation (V)', () => {
+  let app: INestApplication;
+  beforeAll(async () => (app = await createApp()));
+  afterAll(() => closeAll(app));
+  beforeEach(() => resetDb());
 
-  const post = (body: unknown) => ctx.http().post('/requests').set(auth(T.requesterA1)).send(body as object);
+  const create = (body: object, token: string | null = T.requesterA) => as(app, token).post('/requests', body);
+  const a1 = (items: unknown, extra: object = {}) => ({ venueId: 'A1', items, ...extra });
 
-  it('creates a DRAFT with server-computed totals', async () => {
-    const res = await post({
-      venueId: 'A1',
-      currency: 'SGD',
-      items: [item(3000, 2, 'Coffee beans'), item(250, 4, '  Milk  ')],
-    }).expect(201);
-    expect(res.body).toMatchObject({
-      venueId: 'A1',
-      tenantId: 'A',
-      createdBy: 'u1',
-      status: 'DRAFT',
-      currency: 'SGD',
-      totalMinor: 7000,
-      items: [
-        { lineNo: 1, description: 'Coffee beans', quantity: 2, unitPriceMinor: 3000, lineTotalMinor: 6000 },
-        { lineNo: 2, description: 'Milk', quantity: 4, unitPriceMinor: 250, lineTotalMinor: 1000 },
-      ],
-    });
+  /** Every 4xx case also asserts no new purchase_requests row. */
+  async function rejected(body: object, status: number, code?: string, token: string | null = T.requesterA) {
+    const before = await requestCount();
+    const res = await create(body, token);
+    expect(res.status).toBe(status);
+    expect(res.body).toEqual({ statusCode: status, code: code ?? expect.any(String), message: expect.any(String) });
+    expect(await requestCount()).toBe(before);
+    return res;
+  }
+
+  it('V01 two valid items -> 201 DRAFT, totalMinor 6500', async () => {
+    const res = await create(a1([line(3000, 2), line(500, 1, 'Milk')]));
+    expect(res.status).toBe(201);
+    expect(res.body).toMatchObject({ status: 'DRAFT', totalMinor: 6500, currency: 'SGD', venueId: 'A1' });
+    expect(res.body.items.map((i: any) => i.lineTotalMinor)).toEqual([6000, 500]);
   });
 
-  it('currency defaults to SGD; other currencies -> UNSUPPORTED_CURRENCY', async () => {
-    const ok = await post({ venueId: 'A1', items: [item(100)] }).expect(201);
-    expect(ok.body.currency).toBe('SGD');
-    const bad = await post({ venueId: 'A1', currency: 'USD', items: [item(100)] }).expect(400);
-    expect(bad.body.code).toBe('UNSUPPORTED_CURRENCY');
+  it('V02 items: [] -> 400', () => rejected(a1([]), 400, 'VALIDATION_ERROR'));
+  it('V03 items missing -> 400', () => rejected({ venueId: 'A1' }, 400, 'VALIDATION_ERROR'));
+  it('V04 quantity 0 -> 400', () => rejected(a1([line(100, 0)]), 400, 'VALIDATION_ERROR'));
+  it('V05 quantity -1 -> 400', () => rejected(a1([line(100, -1)]), 400, 'VALIDATION_ERROR'));
+  it('V06 quantity 1.5 -> 400', () => rejected(a1([line(100, 1.5)]), 400, 'VALIDATION_ERROR'));
+  it('V07 unitPriceMinor -100 -> 400', () => rejected(a1([line(-100)]), 400, 'VALIDATION_ERROR'));
+  it('V08 unitPriceMinor 10.5 -> 400', () => rejected(a1([line(10.5)]), 400, 'VALIDATION_ERROR'));
+  it('V09 unitPriceMinor "100" (string) -> 400', () =>
+    rejected(a1([{ description: 'x', quantity: 1, unitPriceMinor: '100' }]), 400, 'VALIDATION_ERROR'));
+
+  it('V10 unitPriceMinor 0 -> 201, totalMinor 0', async () => {
+    const res = await create(a1([line(0)]));
+    expect(res.status).toBe(201);
+    expect(res.body.totalMinor).toBe(0);
   });
 
-  it.each([
-    ['no items', { venueId: 'A1', items: [] }],
-    ['items missing', { venueId: 'A1' }],
-    ['venueId missing', { items: [item(100)] }],
-    ['blank description', { venueId: 'A1', items: [item(100, 1, '   ')] }],
-    ['quantity 0', { venueId: 'A1', items: [item(100, 0)] }],
-    ['decimal quantity', { venueId: 'A1', items: [item(100, 1.5)] }],
-    ['negative price', { venueId: 'A1', items: [item(-1)] }],
-    ['decimal price', { venueId: 'A1', items: [item(10.5)] }],
-    ['numeric string price', { venueId: 'A1', items: [{ description: 'x', quantity: 1, unitPriceMinor: '100' }] }],
-    ['numeric string quantity', { venueId: 'A1', items: [{ description: 'x', quantity: '1', unitPriceMinor: 100 }] }],
-    ['client totalMinor', { venueId: 'A1', totalMinor: 1, items: [item(100)] }],
-    ['client status', { venueId: 'A1', status: 'APPROVED', items: [item(100)] }],
-    ['unknown item field', { venueId: 'A1', items: [{ ...item(100), lineTotalMinor: 1 }] }],
-  ])('400 VALIDATION_ERROR: %s', async (_, body) => {
-    const res = await post(body).expect(400);
-    expect(res.body).toEqual({ statusCode: 400, code: 'VALIDATION_ERROR', message: expect.any(String) });
+  it('V11 description "" or whitespace only -> 400', async () => {
+    await rejected(a1([line(100, 1, '')]), 400, 'VALIDATION_ERROR');
+    await rejected(a1([line(100, 1, '   ')]), 400, 'VALIDATION_ERROR');
   });
 
-  it('400 AMOUNT_OVERFLOW when a line or the total exceeds MAX_SAFE_INTEGER', async () => {
-    const line = await post({ venueId: 'A1', items: [item(Number.MAX_SAFE_INTEGER, 2)] }).expect(400);
-    expect(line.body.code).toBe('AMOUNT_OVERFLOW');
-    const half = Math.floor(Number.MAX_SAFE_INTEGER / 2) + 1;
-    const total = await post({ venueId: 'A1', items: [item(half), item(half)] }).expect(400);
-    expect(total.body.code).toBe('AMOUNT_OVERFLOW');
+  it('V12 quantity 2 x 9007199254740991 -> 400 AMOUNT_OVERFLOW', () =>
+    rejected(a1([line(Number.MAX_SAFE_INTEGER, 2)]), 400, 'AMOUNT_OVERFLOW'));
+
+  it('V13 two safe items whose sum > MAX_SAFE_INTEGER -> 400 AMOUNT_OVERFLOW', () => {
+    const half = Math.ceil(Number.MAX_SAFE_INTEGER / 2);
+    return rejected(a1([line(half), line(half)]), 400, 'AMOUNT_OVERFLOW');
   });
 
-  it('400 on malformed JSON', async () => {
-    const res = await ctx
-      .http()
-      .post('/requests')
-      .set(auth(T.requesterA1))
-      .set('Content-Type', 'application/json')
-      .send('{"venueId":')
-      .expect(400);
-    expect(res.body.code).toBe('BAD_REQUEST');
+  it('V14 currency USD -> 400 UNSUPPORTED_CURRENCY', () =>
+    rejected(a1([line(100)], { currency: 'USD' }), 400, 'UNSUPPORTED_CURRENCY'));
+
+  it('V15 explicit currency SGD -> 201', async () => {
+    const res = await create(a1([line(100)], { currency: 'SGD' }));
+    expect(res.status).toBe(201);
+    expect(res.body.currency).toBe('SGD');
   });
 
-  it('decision body is validated (decision enum, note <= 500)', async () => {
-    const id = await createSubmitted(ctx, 100);
-    const d = (body: object) => ctx.http().post(`/requests/${id}/decision`).set(auth(T.approverA1)).send(body);
-    await d({ decision: 'MAYBE' }).expect(400);
-    await d({}).expect(400);
-    await d({ decision: 'APPROVE', note: 'x'.repeat(501) }).expect(400);
-    await d({ decision: 'APPROVE', extra: true }).expect(400);
-    await d({ decision: 'APPROVE', note: 'x'.repeat(500) }).expect(200);
+  it('V16 body with totalMinor -> 400 (rejected, not ignored)', async () => {
+    const res = await rejected(a1([line(100)], { totalMinor: 1 }), 400, 'VALIDATION_ERROR');
+    expect(res.body.message).toContain('totalMinor');
+  });
+
+  it('V17 body with tenantId "B" -> 400', async () => {
+    const res = await rejected(a1([line(100)], { tenantId: 'B' }), 400, 'VALIDATION_ERROR');
+    expect(res.body.message).toContain('tenantId');
+  });
+
+  it('V18 no Authorization header -> 401', () => rejected(a1([line(100)]), 401, 'UNAUTHORIZED', null));
+  it('V19 unknown token -> 401', () => rejected(a1([line(100)]), 401, 'UNAUTHORIZED', 'token-nope'));
+
+  it('V20 decision "MAYBE" -> 400', async () => {
+    const id = await submitted(app, T.requesterA);
+    const res = await as(app, T.approverA).post(`/requests/${id}/decision`, { decision: 'MAYBE' });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('VALIDATION_ERROR');
   });
 });

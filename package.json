@@ -17,7 +17,8 @@
     "db:seed": "ts-node scripts/seed.ts",
     "db:reset": "ts-node scripts/reset.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test:e2e": "jest --config test/jest-e2e.json --runInBand"
+    "test:e2e": "jest --config test/jest-e2e.json --runInBand",
+    "test:postman": "npm run db:seed && newman run postman/venue-purchase-approval.postman_collection.json -e postman/local.postman_environment.json"
   },
   "dependencies": {
     "@nestjs/common": "^10.4.22",
@@ -39,6 +40,7 @@
     "@types/pg": "^8.23.1",
     "@types/supertest": "^7.2.1",
     "jest": "^29.7.0",
+    "newman": "^6.2.3",
     "supertest": "^7.3.2",
     "ts-jest": "^29.4.15",
     "ts-node": "^10.9.2",

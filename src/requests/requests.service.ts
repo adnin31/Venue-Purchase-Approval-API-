@@ -54,7 +54,6 @@ export class RequestsService {
           [request.id, i + 1, line.description.trim(), line.quantity, line.unitPriceMinor, line.lineTotalMinor],
         );
       }
-      await this.audit.insert(tx, { requestId: request.id, actorId: user.id, fromStatus: null, toStatus: 'DRAFT' });
       return this.present(tx, request);
     });
   }
@@ -181,7 +180,7 @@ export class RequestsService {
         unitPriceMinor: i.unit_price_minor,
         lineTotalMinor: i.line_total_minor,
       })),
-      auditTrail: audit.map((a: AuditEventRow) => ({
+      audit: audit.map((a: AuditEventRow) => ({
         id: a.id,
         actorId: a.actor_id,
         fromStatus: a.from_status,

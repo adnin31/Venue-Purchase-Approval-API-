@@ -16,10 +16,12 @@ row locks, always in the same order — **request first, then venue** — so two
 3. `UPDATE purchase_requests … WHERE id = $1 AND status = 'SUBMITTED'` + audit insert on the same client.
 4. `COMMIT`; any throw (including a business 409 after the debit, or a failing audit insert) → `ROLLBACK`.
 
-Proven by `test/concurrency.e2e-spec.ts` against real Postgres: parallel 2×6000, a forced-contention variant
-that holds the venue lock until both transactions are queued on it, 6 parallel retries of the same approval,
-APPROVE vs REJECT racing, and a rollback test that overrides `AuditRepository` (Nest `overrideProvider`)
-to throw on `APPROVED` — budget, status and audit stay untouched. No debug flag exists in production code.
+Proven by `test/concurrency.e2e-spec.ts` against real Postgres, each scenario repeated 5× with a reset:
+parallel 2×6000 (C01–C03), 5 parallel retries of the same approval (C04), APPROVE vs REJECT racing (C05),
+A1 and A2 in parallel not blocking each other (C06), and a rollback test that overrides `AuditRepository`
+(Nest `overrideProvider`) to throw on `APPROVED` — budget, status and audit stay untouched (C07), and a later
+approval succeeds cleanly (C08). X01 holds the venue lock to force both approvals to queue on it.
+No debug flag exists in production code.
 
 ## Ownership boundaries
 

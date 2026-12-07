@@ -13,7 +13,7 @@ Requirements: Node 20+ (LTS), npm, Docker (only for Postgres).
 ```bash
 npm ci
 cp .env.example .env
-npm run db:up        # postgres:16 on localhost:5433 (creates venue_approval + venue_approval_test)
+npm run db:up        # postgres:16 on localhost:5433 (creates approvals + approvals_test)
 npm run db:reset     # drop schema -> migrate -> seed
 npm run start:dev    # http://localhost:3000
 ```
@@ -25,9 +25,11 @@ npm run start:dev    # http://localhost:3000
 | `npm run db:seed` | Truncate workflow tables and reseed venues (idempotent) |
 | `npm run db:reset` | Drop `public` schema, migrate, seed |
 | `npm run start:dev` | Run the API with watch mode |
-| `npm run test:e2e` | Reset the **test** DB and run all e2e tests against real Postgres |
+| `npm run test:e2e` | Migrate the **test** DB (`approvals_test`) and run all e2e tests against real Postgres |
+| `npm run test:postman` | Reseed the app DB and run the Postman collection with Newman (API must be running) |
 
-Try it with [`requests.http`](requests.http) (each call is annotated with the expected status).
+Try it with [`requests.http`](requests.http) (walkthrough C01 → C02 → C03 → A01 → A11 → S01, expected status above each call)
+or import the Postman collection in [`postman/`](postman) (see [Postman collection](#postman-collection)).
 
 ## Fixtures
 
@@ -39,11 +41,12 @@ Try it with [`requests.http`](requests.http) (each call is annotated with the ex
 
 | Token | User | Tenant | Venues | Role |
 | --- | --- | --- | --- | --- |
-| `token-u1` | u1 | A | A1 | requester |
-| `token-u2` | u2 | A | A1 | approver |
-| `token-u3` | u3 | A | A1 | viewer |
-| `token-u4` | u4 | A | A2 | approver |
-| `token-u5` | u5 | B | B1 | approver |
+| `token-requester-A` | u1 | A | A1 | requester |
+| `token-approver-A` | u2 | A | A1 | approver |
+| `token-viewer-A` | u3 | A | A1 | viewer |
+| `token-approver-A2` | u4 | A | A2 | approver |
+| `token-approver-B` | u5 | B | B1 | approver |
+| `token-requester-A2` | u6 | A | A2 | requester |
 
 ## API
 
@@ -56,19 +59,40 @@ Check order: **401 → 400 → 404 (visibility) → 403 (action) → 409 (state/
 | `POST /requests` | 201 DRAFT with items + server-computed `totalMinor` | 400 `VALIDATION_ERROR` / `UNSUPPORTED_CURRENCY` / `AMOUNT_OVERFLOW`, 404 venue out of scope, 403 viewer |
 | `POST /requests/:id/submit` | 200 SUBMITTED | 404, 403 viewer / not creator, 409 `INVALID_TRANSITION` |
 | `POST /requests/:id/decision` `{decision, note?}` | 200 APPROVED/REJECTED, or 200 no-op if already that decision | 404, 403 not approver / self-approval, 409 `INVALID_TRANSITION` / `CONFLICTING_DECISION` / `INSUFFICIENT_BUDGET` |
-| `GET /requests/:id` | 200 request + items + `auditTrail` | 404 |
+| `GET /requests/:id` | 200 request + items + `audit` | 404 |
 | `GET /venues/:venueId/summary` | 200 all four statuses; `remainingBudgetMinor` for approver/viewer only | 404 |
 
 ## Tests
 
-`npm run test:e2e` — 43 e2e tests (Jest + supertest) against real Postgres, run in band:
+`npm run test:e2e` — 71 Jest + supertest tests against real Postgres (`approvals_test`), one `it` per scenario ID
+from the test-scenario doc. `globalSetup` migrates once; `beforeEach` truncates and reseeds (A1/A2/B1 = 10000).
+The app is built with the same `configureApp()` as `main.ts`. Only `AuditRepository` is replaced, and only in C07/C08.
 
-- `auth-scope` — 401s, identical 404 for other tenant / other venue / unknown id, 403 matrix, requester visibility
-- `validation` — server totals, unknown fields rejected, decimals / negatives / numeric strings, overflow, currency
-- `workflow` — full lifecycle + audit trail, idempotent no-op, conflicting decision, insufficient budget, DB constraints
-- `concurrency` — 2×6000 acceptance test, forced lock contention, 6 parallel retries, APPROVE vs REJECT race,
-  forced audit failure → full rollback (via `overrideProvider`)
-- `summary` — zero buckets, requester vs approver scope, 404 out of scope
+| File | IDs | Coverage |
+| --- | --- | --- |
+| `validation.e2e-spec.ts` | V01–V20 | Create/decision body validation; every 4xx also asserts no new row |
+| `transitions.e2e-spec.ts` | T01–T15 | Status transitions, idempotent no-op, budget + audit count per step |
+| `access.e2e-spec.ts` | A01–A18 | Roles, self-approval, tenant/venue 404 (A15 body identical to A11) |
+| `concurrency.e2e-spec.ts` | C01–C08, X01 | Parallel approvals (each repeated 5x with reset), rollback via `overrideProvider` |
+| `summary.e2e-spec.ts` | S01–S09 | Summary per role, audit trail order, DB unique/check constraints |
+
+X01 is an extra beyond the doc: it holds the A1 venue row lock until both approvals are provably queued on it
+(`pg_stat_activity`), and shows an A2 approval completes meanwhile.
+
+## Postman collection
+
+[`postman/venue-purchase-approval.postman_collection.json`](postman/venue-purchase-approval.postman_collection.json)
+plus [`local.postman_environment.json`](postman/local.postman_environment.json): 99 requests / 163 assertions,
+grouped by scenario (V, C01–C03, A, T, S). Requests chain ids through collection variables, so run the folders
+in order on a freshly seeded DB:
+
+```bash
+npm run start:dev          # terminal 1
+npm run test:postman       # terminal 2: db:seed + newman
+```
+
+Or import both files into Postman and use the Collection Runner. Parallel concurrency (C01/C04–C06), rollback
+(C07/C08) and the SQL constraint checks (S08/S09) cannot be expressed in Postman and live in the Jest suite.
 
 ## Assumptions
 
@@ -77,9 +101,11 @@ Check order: **401 → 400 → 404 (visibility) → 403 (action) → 409 (state/
 - Same decision with a different `note` is still a no-op; the original note is kept.
 - Re-submitting a non-DRAFT request → 409 (idempotency only applies to decisions).
 - Currency is per request and only `SGD`; venues are SGD as well.
-- Budgets for A2 and B1 are 10000. Token map (u1–u5 above) is an assumption where the brief left it open.
+- Budgets for A2 and B1 are 10000.
+- Extra token `token-requester-A2` (u6): scenarios A18/C06 need an A2 request that approverA2 can approve,
+  but a request created by approverA2 itself would be self-approval (403). So A2 requests are created by requesterA2.
 - Items are frozen after submit because there is no edit endpoint (no extra DB trigger).
-- Creation also writes an audit event (`null → DRAFT`) so the trail is complete.
+- Audit events are written on transitions only (DRAFT→SUBMITTED, SUBMITTED→APPROVED/REJECTED), not on create.
 - Approvers may create and submit their own requests but can never decide them.
 - `quantity` is capped at 2,147,483,647 (Postgres `int`); amounts at `Number.MAX_SAFE_INTEGER`.
 
